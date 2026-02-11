@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Strava Heatmap</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+  #map { width: 100vw; height: 100vh; }
+  .landing { display: flex; align-items: center; justify-content: center; height: 100vh; background: #1a1a2e; color: white; flex-direction: column; gap: 24px; }
+  .landing h1 { font-size: 2.5rem; }
+  .landing p { color: #aaa; }
+  .btn-strava { background: #fc4c02; color: white; border: none; padding: 14px 32px; font-size: 1.1rem; border-radius: 8px; cursor: pointer; text-decoration: none; font-weight: 600; }
+  .btn-strava:hover { background: #e04400; }
+  .controls { position: fixed; top: 12px; right: 12px; z-index: 1000; background: white; padding: 12px 16px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.15); font-size: 14px; display: flex; gap: 12px; align-items: center; }
+  .controls button { background: #fc4c02; color: white; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .controls button:disabled { opacity: 0.5; cursor: default; }
+  .controls a { color: #666; text-decoration: none; font-size: 12px; }
+  .color-picker { width: 28px; height: 28px; border: none; border-radius: 4px; cursor: pointer; padding: 0; background: none; }
+  .style-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 1000; background: white; padding: 10px 18px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.15); font-size: 13px; display: flex; gap: 16px; align-items: center; }
+  .style-bar label { color: #666; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .style-bar select { padding: 4px 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 12px; }
+  .style-bar input[type=range] { width: 80px; }
+  .coverage-panel { position: fixed; top: 60px; right: 12px; z-index: 1000; background: white; padding: 16px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.15); font-size: 14px; width: 320px; display: none; }
+  .coverage-panel h3 { margin-bottom: 10px; font-size: 15px; }
+  .coverage-panel .stat { font-size: 24px; font-weight: 700; color: #fc4c02; margin: 8px 0; }
+  .coverage-panel .detail { color: #666; font-size: 13px; }
+  .coverage-panel button { background: #fc4c02; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; margin: 4px 4px 4px 0; }
+  .coverage-panel button:disabled { opacity: 0.5; }
+  .coverage-panel .toggle-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .coverage-panel .progress { color: #999; font-style: italic; }
+  .coverage-panel .legend { margin-top: 10px; font-size: 12px; color: #666; }
+  .legend-item { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .legend-dot { width: 14px; height: 4px; border-radius: 2px; }
+  .db-notice { background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; margin-bottom: 10px; font-size: 12px; color: #856404; }
+</style>
+</head>
+<body>
+<div id="landing" class="landing" style="display:none">
+  <h1>🗺️ Strava Heatmap</h1>
+  <p>Visualize all your activities on a heatmap</p>
+  <a href="/auth/strava" class="btn-strava">Connect with Strava</a>
+</div>
+<div id="app" style="display:none">
+  <div id="map"></div>
+  <div class="controls">
+    <span id="info">Loading...</span>
+    <button id="syncBtn" onclick="doSync()">Sync</button>
+    <button id="coverageBtn" onclick="toggleCoveragePanel()">Coverage</button>
+    <a href="/auth/logout">Logout</a>
+  </div>
+  <div class="style-bar">
+    <label>Color <input type="color" id="colorPicker" class="color-picker" value="#fc4c02" onchange="changeColor(this.value)"></label>
+    <label>Width <input type="range" id="lineWidth" min="1" max="8" value="2" oninput="changeWeight(this.value)"></label>
+    <label>Opacity <input type="range" id="lineOpacity" min="10" max="100" value="60" oninput="changeOpacity(this.value)"></label>
+    <label>Map
+      <select id="mapStyle" onchange="changeMapStyle(this.value)">
+        <option value="osm">Standard</option>
+        <option value="dark">Dark</option>
+        <option value="satellite">Satellite</option>
+        <option value="topo">Topo</option>
+        <option value="watercolor">Watercolor</option>
+      </select>
+    </label>
+  </div>
+  <div id="coveragePanel" class="coverage-panel">
+    <h3>🛣️ Minneapolis Street Coverage</h3>
+    <div id="coverageContent">
+      <div id="dbNotice" class="db-notice" style="display:none">
+        ⚠️ Database was reset. Please sync your Strava data first, then load roads.
+      </div>
+      <div id="coverageNotLoaded">
+        <p>Road data is loading on startup, please wait...</p>
+      </div>
+      <div id="coverageLoading" class="progress" style="display:none">Calculating coverage...</div>
+      <div id="coverageStats" style="display:none">
+        <div class="stat" id="coveragePct">0%</div>
+        <div class="detail" id="coverageDetail"></div>
+        <button onclick="recalcCoverage()" style="margin-top:8px">Recalculate</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+let map, linesGroup, tileLayer, currentColor = '#fc4c02', currentWeight = 2, currentOpacity = 0.6;
+
+const tileSets = {
+  osm: { url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attr: '© OpenStreetMap contributors' },
+  dark: { url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', attr: '© OpenStreetMap, © CARTO' },
+  satellite: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: '© Esri' },
+  topo: { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', attr: '© OpenTopoMap' },
+  watercolor: { url: 'https://tiles.stadiamaps.com/tiles/stamen_watercolor/{z}/{x}/{y}.jpg', attr: '© Stadia Maps, © Stamen Design' }
+};
+
+async function init() {
+  const res = await fetch('/api/me');
+  const me = await res.json();
+  if (!me.loggedIn) {
+    document.getElementById('landing').style.display = 'flex';
+    return;
+  }
+  document.getElementById('app').style.display = 'block';
+  if (me.activityCount === 0) {
+    document.getElementById('dbNotice').style.display = 'block';
+  }
+  map = L.map('map', {
+    worldCopyJump: false,
+    maxBoundsViscosity: 1.0,
+    maxBounds: [[-90, -180], [90, 180]],
+    inertia: true,
+    inertiaDeceleration: 3000,
+    wheelDebounceTime: 80
+  }).setView([44.98, -93.27], 12);
+  tileLayer = L.tileLayer(tileSets.osm.url, {
+    attribution: tileSets.osm.attr, maxZoom: 19, noWrap: true, bounds: [[-90, -180], [90, 180]]
+  }).addTo(map);
+  updateInfo(me);
+  loadHeatmap();
+  if (me.sync?.syncing) pollSync();
+}
+
+function updateInfo(me) {
+  const syncText = me.sync?.syncing ? ' (syncing...)' : '';
+  document.getElementById('info').textContent = `${me.firstname} — ${me.activityCount} activities${syncText}`;
+  document.getElementById('syncBtn').disabled = me.sync?.syncing;
+}
+
+async function loadHeatmap() {
+  const res = await fetch('/api/heatmap');
+  const lines = await res.json();
+  if (linesGroup) map.removeLayer(linesGroup);
+  if (lines.length) {
+    linesGroup = L.layerGroup();
+    const allPoints = [];
+    for (const coords of lines) {
+      const latlngs = coords.map(c => [c[0], c[1]]);
+      L.polyline(latlngs, { color: currentColor, weight: 2, opacity: 0.6 }).addTo(linesGroup);
+      allPoints.push(...latlngs);
+    }
+    linesGroup.addTo(map);
+    const bounds = L.latLngBounds(allPoints);
+    map.fitBounds(bounds, { padding: [30, 30] });
+  }
+}
+
+async function doSync() {
+  document.getElementById('syncBtn').disabled = true;
+  document.getElementById('dbNotice').style.display = 'none';
+  await fetch('/api/sync', { method: 'POST' });
+  pollSync();
+}
+
+function changeColor(color) {
+  currentColor = color;
+  if (linesGroup) linesGroup.eachLayer(layer => layer.setStyle({ color }));
+}
+
+function pollSync() {
+  const iv = setInterval(async () => {
+    const res = await fetch('/api/me');
+    const me = await res.json();
+    updateInfo(me);
+    if (!me.sync?.syncing) {
+      clearInterval(iv);
+      loadHeatmap();
+      // Refresh coverage if panel is open
+      if (coveragePanelOpen) checkCoverageStatus();
+    }
+  }, 3000);
+}
+
+let coveragePanelOpen = false;
+
+function toggleCoveragePanel() {
+  coveragePanelOpen = !coveragePanelOpen;
+  document.getElementById('coveragePanel').style.display = coveragePanelOpen ? 'block' : 'none';
+  if (coveragePanelOpen) checkCoverageStatus();
+}
+
+async function checkCoverageStatus() {
+  const res = await fetch('/api/coverage/status');
+  const data = await res.json();
+  if (data.loading) {
+    document.getElementById('coverageNotLoaded').style.display = 'none';
+    document.getElementById('coverageLoading').style.display = 'block';
+    document.getElementById('coverageStats').style.display = 'none';
+    pollCoverageLoad();
+  } else if (data.roads_loaded) {
+    document.getElementById('coverageNotLoaded').style.display = 'none';
+    document.getElementById('coverageLoading').style.display = 'none';
+    document.getElementById('coverageStats').style.display = 'block';
+    if (data.completed_streets !== undefined) {
+      document.getElementById('coveragePct').textContent = data.percentage + '%';
+      document.getElementById('coverageDetail').textContent =
+        `${data.completed_streets.toLocaleString()} / ${data.total_streets.toLocaleString()} streets completed`;
+    }
+  } else {
+    document.getElementById('coverageNotLoaded').style.display = 'block';
+    document.getElementById('coverageLoading').style.display = 'none';
+    document.getElementById('coverageStats').style.display = 'none';
+  }
+}
+
+async function recalcCoverage() {
+  document.getElementById('coveragePct').textContent = '...';
+  document.getElementById('coverageDetail').textContent = 'Calculating node coverage...';
+  const res = await fetch('/api/coverage/calculate', { method: 'POST' });
+  const data = await res.json();
+  document.getElementById('coveragePct').textContent = data.percentage + '%';
+  document.getElementById('coverageDetail').textContent =
+    `${data.completed_streets.toLocaleString()} / ${data.total_streets.toLocaleString()} streets completed`;
+}
+
+init();
+</script>
+</body>
+</html>
